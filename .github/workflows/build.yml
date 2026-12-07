@@ -1,0 +1,1349 @@
+name: Build APK
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tulis proyek
+        run: |
+          mkdir -p proj/app/src/main/java/com/example/juteksplus proj/app/src/main/assets proj/app/src/main/res/xml
+          cat > proj/settings.gradle.kts <<'JTXEOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "JuteksPlus"
+          include(":app")
+          JTXEOF
+          cat > proj/build.gradle.kts <<'JTXEOF'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          JTXEOF
+          cat > proj/gradle.properties <<'JTXEOF'
+          android.useAndroidX=true
+          org.gradle.jvmargs=-Xmx2g
+          JTXEOF
+          cat > proj/app/build.gradle.kts <<'JTXEOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.example.juteksplus"
+              compileSdk = 34
+
+              defaultConfig {
+                  applicationId = "com.example.juteksplus"
+                  minSdk = 26
+                  targetSdk = 34
+                  versionCode = 2
+                  versionName = "1.1"
+              }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          }
+
+          dependencies {
+              implementation("androidx.core:core-ktx:1.13.1")
+          }
+          JTXEOF
+          cat > proj/app/src/main/AndroidManifest.xml <<'JTXEOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+              <uses-permission android:name="android.permission.VIBRATE" />
+
+              <application
+                  android:allowBackup="false"
+                  android:icon="@android:drawable/sym_def_app_icon"
+                  android:label="Bubble All"
+                  android:theme="@android:style/Theme.Material.Light.NoActionBar"
+                  android:usesCleartextTraffic="true">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <activity
+                      android:name=".LensActivity"
+                      android:exported="false"
+                      android:excludeFromRecents="true"
+                      android:taskAffinity=""
+                      android:configChanges="orientation|screenSize|keyboardHidden|screenLayout"
+                      android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+                  <provider
+                      android:name="androidx.core.content.FileProvider"
+                      android:authorities="com.example.juteksplus.fileprovider"
+                      android:exported="false"
+                      android:grantUriPermissions="true">
+                      <meta-data
+                          android:name="android.support.FILE_PROVIDER_PATHS"
+                          android:resource="@xml/file_paths" />
+                  </provider>
+
+                  <service
+                      android:name=".FloatingService"
+                      android:exported="false"
+                      android:foregroundServiceType="specialUse">
+                      <property
+                          android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                          android:value="floating_window" />
+                  </service>
+              </application>
+          </manifest>
+          JTXEOF
+          cat > proj/app/src/main/res/xml/file_paths.xml <<'JTXEOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <paths>
+              <cache-path name="lens" path="lens/" />
+          </paths>
+          JTXEOF
+          cat > proj/app/src/main/java/com/example/juteksplus/App.kt <<'JTXEOF'
+          package com.example.juteksplus
+
+          import android.Manifest
+          import android.app.Activity
+          import android.app.Notification
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.app.PendingIntent
+          import android.app.Service
+          import android.content.Context
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.content.pm.ServiceInfo
+          import android.graphics.Color
+          import android.graphics.PixelFormat
+          import android.graphics.Typeface
+          import android.graphics.drawable.GradientDrawable
+          import android.graphics.drawable.Icon
+          import android.net.Uri
+          import android.os.Build
+          import android.os.Bundle
+          import android.os.IBinder
+          import android.provider.Settings
+          import android.text.InputType
+          import android.view.Gravity
+          import android.view.KeyEvent
+          import android.view.MotionEvent
+          import android.view.View
+          import android.view.ViewGroup
+          import android.view.WindowManager
+          import android.view.inputmethod.EditorInfo
+          import android.webkit.WebChromeClient
+          import android.webkit.WebView
+          import android.webkit.WebViewClient
+          import android.widget.EditText
+          import android.widget.FrameLayout
+          import android.widget.LinearLayout
+          import android.widget.TextView
+          import android.widget.Toast
+          import kotlin.math.abs
+          import kotlin.math.max
+          import kotlin.math.min
+
+          // Alamat halaman AI (ganti jika kamu punya alamat sendiri)
+          const val AI_URL = "https://claude.ai/artifact/GJNT7XPN9VRFBHAMasDMCH"
+          const val ACTION_STOP = "com.example.juteksplus.STOP"
+
+          /* ===================== Layar utama ===================== */
+          class MainActivity : Activity() {
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  val d = resources.displayMetrics.density
+
+                  val root = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      gravity = Gravity.CENTER
+                      setBackgroundColor(Color.parseColor("#172c78"))
+                      val p = (28 * d).toInt()
+                      setPadding(p, p, p, p)
+                  }
+
+                  fun label(t: String, size: Float, color: Int, bold: Boolean): TextView {
+                      val tv = TextView(this)
+                      tv.text = t
+                      tv.textSize = size
+                      tv.setTextColor(color)
+                      tv.gravity = Gravity.CENTER
+                      if (bold) tv.setTypeface(tv.typeface, Typeface.BOLD)
+                      return tv
+                  }
+
+                  fun button(t: String, bg: String, onClick: () -> Unit): TextView {
+                      val tv = label(t, 16f, Color.WHITE, true)
+                      val shape = GradientDrawable()
+                      shape.setColor(Color.parseColor(bg))
+                      shape.cornerRadius = 14 * d
+                      tv.background = shape
+                      val lp = LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT, (52 * d).toInt()
+                      )
+                      lp.topMargin = (14 * d).toInt()
+                      tv.layoutParams = lp
+                      tv.setOnClickListener { onClick() }
+                      return tv
+                  }
+
+                  root.addView(label("BUBBLE ALL", 28f, Color.WHITE, true))
+                  val sub = label(
+                      "Jendela melayang: Browser, Kalkulator, Timer, AI, dan Lens (foto soal, langsung dijawab).\nBisa dipakai di atas aplikasi lain.",
+                      14f, Color.parseColor("#cbd8ff"), false
+                  )
+                  sub.setPadding(0, (8 * d).toInt(), 0, (18 * d).toInt())
+                  root.addView(sub)
+                  root.addView(button("Mulai jendela melayang", "#3156b8") { startFloating() })
+                  root.addView(button("Hentikan", "#5b6aa3") {
+                      stopService(Intent(this, FloatingService::class.java))
+                  })
+                  setContentView(root)
+
+                  if (Build.VERSION.SDK_INT >= 33 &&
+                      checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                  ) {
+                      requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+                  }
+              }
+
+              private fun startFloating() {
+                  if (!Settings.canDrawOverlays(this)) {
+                      Toast.makeText(
+                          this,
+                          "Aktifkan izin \"Tampil di atas aplikasi lain\", lalu kembali ke sini.",
+                          Toast.LENGTH_LONG
+                      ).show()
+                      startActivity(
+                          Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+                      )
+                      return
+                  }
+                  startForegroundService(Intent(this, FloatingService::class.java))
+                  moveTaskToBack(true)
+              }
+          }
+
+          /* ===================== Panel (tangkap tombol Back) ===================== */
+          class PanelLayout(context: Context) : LinearLayout(context) {
+              var onBack: (() -> Unit)? = null
+
+              override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+                  if (event.keyCode == KeyEvent.KEYCODE_BACK) {
+                      if (event.action == KeyEvent.ACTION_UP) onBack?.invoke()
+                      return true
+                  }
+                  return super.dispatchKeyEvent(event)
+              }
+          }
+
+          /* ===================== Jendela melayang ===================== */
+          class FloatingService : Service() {
+
+              private lateinit var wm: WindowManager
+              private lateinit var bubble: TextView
+              private lateinit var panel: PanelLayout
+              private lateinit var content: FrameLayout
+              private lateinit var bubbleLp: WindowManager.LayoutParams
+              private lateinit var panelLp: WindowManager.LayoutParams
+
+              private val tabNames = arrayOf("Browser", "Kalkulator", "Timer", "AI", "Lens")
+              private val tabButtons = ArrayList<TextView>()
+              private val tabViews = arrayOfNulls<View>(5)
+              private var added = false
+              private var currentTab = 0
+              private var themeColor = Color.parseColor("#2449a5")
+              private val palette = intArrayOf(
+                  Color.parseColor("#2449a5"), Color.parseColor("#c62828"),
+                  Color.parseColor("#2e7d32"), Color.parseColor("#6a1b9a"),
+                  Color.parseColor("#e65100"), Color.parseColor("#ad1457"),
+                  Color.parseColor("#00695c"), Color.parseColor("#37474f"),
+                  Color.WHITE
+              )
+              private lateinit var header: LinearLayout
+              private val headerTexts = ArrayList<TextView>()
+              private lateinit var colorBar: LinearLayout
+              private val prefs by lazy { getSharedPreferences("jtx", Context.MODE_PRIVATE) }
+
+              override fun onBind(intent: Intent?): IBinder? = null
+
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  if (intent?.action == ACTION_STOP) {
+                      stopSelf()
+                  }
+                  return START_NOT_STICKY
+              }
+
+              override fun onCreate() {
+                  super.onCreate()
+                  startAsForeground()
+                  if (!Settings.canDrawOverlays(this)) {
+                      stopSelf()
+                      return
+                  }
+                  wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                  themeColor = prefs.getInt("color", themeColor)
+                  buildPanel()
+                  buildBubble()
+                  added = true
+              }
+
+              override fun onDestroy() {
+                  LensBridge.onImage = null
+                  LensBridge.onCancel = null
+                  if (added) {
+                      try { wm.removeView(bubble) } catch (e: Exception) { }
+                      try { wm.removeView(panel) } catch (e: Exception) { }
+                      content.removeAllViews()
+                      for (v in tabViews) destroyWebs(v)
+                  }
+                  super.onDestroy()
+              }
+
+              private fun destroyWebs(v: View?) {
+                  if (v is WebView) {
+                      v.stopLoading()
+                      v.destroy()
+                  } else if (v is ViewGroup) {
+                      for (i in 0 until v.childCount) destroyWebs(v.getChildAt(i))
+                  }
+              }
+
+              private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+              /* ----- notifikasi layanan ----- */
+              private fun startAsForeground() {
+                  val nm = getSystemService(NotificationManager::class.java)
+                  nm.createNotificationChannel(
+                      NotificationChannel("jtx_float", "Jendela melayang", NotificationManager.IMPORTANCE_LOW)
+                  )
+                  val openApp = PendingIntent.getActivity(
+                      this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
+                  )
+                  val stopIntent = Intent(this, FloatingService::class.java)
+                  stopIntent.action = ACTION_STOP
+                  val stop = PendingIntent.getService(this, 1, stopIntent, PendingIntent.FLAG_IMMUTABLE)
+                  val n = Notification.Builder(this, "jtx_float")
+                      .setContentTitle("Bubble All aktif")
+                      .setContentText("Ketuk bola Bubble All untuk membuka jendela")
+                      .setSmallIcon(android.R.drawable.ic_dialog_info)
+                      .setContentIntent(openApp)
+                      .addAction(
+                          Notification.Action.Builder(
+                              Icon.createWithResource(this, android.R.drawable.ic_menu_close_clear_cancel),
+                              "Tutup",
+                              stop
+                          ).build()
+                      )
+                      .setOngoing(true)
+                      .build()
+                  if (Build.VERSION.SDK_INT >= 34) {
+                      startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+                  } else {
+                      startForeground(1, n)
+                  }
+              }
+
+              /* ----- parameter jendela overlay ----- */
+              private fun overlayParams(w: Int, h: Int, focusable: Boolean): WindowManager.LayoutParams {
+                  var flags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                      WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                  if (!focusable) flags = flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                  val lp = WindowManager.LayoutParams(
+                      w, h,
+                      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                      flags,
+                      PixelFormat.TRANSLUCENT
+                  )
+                  lp.gravity = Gravity.TOP or Gravity.START
+                  lp.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                  return lp
+              }
+
+              /* ----- bola mengambang ----- */
+              private fun buildBubble() {
+                  bubble = TextView(this)
+                  bubble.background = circle(themeColor, null)
+                  bubble.alpha = 0.7f
+
+                  bubbleLp = overlayParams(dp(56), dp(56), false)
+                  bubbleLp.x = dp(16)
+                  bubbleLp.y = dp(220)
+                  wm.addView(bubble, bubbleLp)
+                  makeDraggable(bubble, bubbleLp, bubble) { togglePanel() }
+              }
+
+              private fun isLight(c: Int): Boolean =
+                  (0.299 * Color.red(c) + 0.587 * Color.green(c) + 0.114 * Color.blue(c)) > 170
+
+              private fun onTheme(): Int =
+                  if (isLight(themeColor)) Color.parseColor("#172c78") else Color.WHITE
+
+              private fun tabAccent(): Int =
+                  if (isLight(themeColor)) Color.parseColor("#172c78") else themeColor
+
+              private fun circle(color: Int, strokeColor: Int?): GradientDrawable {
+                  val s = GradientDrawable()
+                  s.shape = GradientDrawable.OVAL
+                  s.setColor(color)
+                  if (strokeColor != null) s.setStroke(dp(2), strokeColor)
+                  return s
+              }
+
+              private fun applyTheme() {
+                  bubble.background = circle(themeColor, null)
+                  header.setBackgroundColor(themeColor)
+                  for (t in headerTexts) t.setTextColor(onTheme())
+                  showTab(currentTab)
+              }
+
+              /* ----- panel utama ----- */
+              private fun buildPanel() {
+                  val m = resources.displayMetrics
+                  val w = min(m.widthPixels - dp(24), dp(420))
+                  val h = min((m.heightPixels * 0.7f).toInt(), dp(600))
+
+                  panel = PanelLayout(this)
+                  panel.orientation = LinearLayout.VERTICAL
+                  val bg = GradientDrawable()
+                  bg.setColor(Color.WHITE)
+                  bg.cornerRadius = dp(16).toFloat()
+                  panel.background = bg
+                  panel.clipToOutline = true
+                  panel.elevation = dp(10).toFloat()
+                  panel.onBack = { hidePanel() }
+
+                  // header
+                  header = LinearLayout(this)
+                  header.orientation = LinearLayout.HORIZONTAL
+                  header.gravity = Gravity.CENTER_VERTICAL
+                  header.setBackgroundColor(themeColor)
+                  header.setPadding(dp(14), 0, dp(4), 0)
+
+                  val title = TextView(this)
+                  title.text = "BUBBLE ALL"
+                  title.textSize = 15f
+                  title.setTextColor(onTheme())
+                  headerTexts.add(title)
+                  title.setTypeface(title.typeface, Typeface.BOLD)
+                  title.gravity = Gravity.CENTER_VERTICAL
+                  header.addView(title, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+                  header.addView(headerButton("\u25CF") {
+                      colorBar.visibility = if (colorBar.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+                  })
+                  header.addView(headerButton("\u2013") { hidePanel() })
+                  header.addView(headerButton("\u00D7") { stopSelf() })
+                  panel.addView(
+                      header,
+                      LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44))
+                  )
+
+                  // baris pilihan warna
+                  colorBar = LinearLayout(this)
+                  colorBar.orientation = LinearLayout.HORIZONTAL
+                  colorBar.setBackgroundColor(Color.parseColor("#f5f6fa"))
+                  colorBar.visibility = View.GONE
+                  for (c in palette) {
+                      val cell = LinearLayout(this)
+                      cell.gravity = Gravity.CENTER
+                      val dot = View(this)
+                      dot.background = circle(c, Color.parseColor("#d5d9e6"))
+                      cell.addView(dot, LinearLayout.LayoutParams(dp(28), dp(28)))
+                      cell.setOnClickListener {
+                          themeColor = c
+                          prefs.edit().putInt("color", c).apply()
+                          applyTheme()
+                          colorBar.visibility = View.GONE
+                      }
+                      colorBar.addView(
+                          cell,
+                          LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+                      )
+                  }
+                  panel.addView(
+                      colorBar,
+                      LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44))
+                  )
+
+                  // tab
+                  val tabs = LinearLayout(this)
+                  tabs.orientation = LinearLayout.HORIZONTAL
+                  for (i in tabNames.indices) {
+                      val t = TextView(this)
+                      t.text = tabNames[i]
+                      t.textSize = 12f
+                      t.gravity = Gravity.CENTER
+                      t.setOnClickListener { showTab(i) }
+                      tabButtons.add(t)
+                      tabs.addView(t, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+                  }
+                  panel.addView(
+                      tabs,
+                      LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40))
+                  )
+
+                  // isi
+                  content = FrameLayout(this)
+                  panel.addView(
+                      content,
+                      LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+                  )
+
+                  // footer + pegangan ubah ukuran
+                  val footer = FrameLayout(this)
+                  footer.setBackgroundColor(Color.parseColor("#eef1f8"))
+                  val grip = TextView(this)
+                  grip.text = "\u25E2"
+                  grip.textSize = 16f
+                  grip.gravity = Gravity.CENTER
+                  grip.setTextColor(Color.parseColor("#8a94b8"))
+                  footer.addView(grip, FrameLayout.LayoutParams(dp(48), dp(28), Gravity.END))
+                  panel.addView(
+                      footer,
+                      LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(28))
+                  )
+
+                  panelLp = overlayParams(w, h, true)
+                  panelLp.x = dp(12)
+                  panelLp.y = dp(90)
+                  wm.addView(panel, panelLp)
+
+                  makeDraggable(title, panelLp, panel, null)
+                  makeResizable(grip)
+                  showTab(0)
+                  hidePanel()
+              }
+
+              private fun headerButton(label: String, onClick: () -> Unit): TextView {
+                  val t = TextView(this)
+                  t.text = label
+                  t.textSize = 22f
+                  t.setTextColor(onTheme())
+                  headerTexts.add(t)
+                  t.gravity = Gravity.CENTER
+                  t.layoutParams = LinearLayout.LayoutParams(dp(44), ViewGroup.LayoutParams.MATCH_PARENT)
+                  t.setOnClickListener { onClick() }
+                  return t
+              }
+
+              private fun togglePanel() {
+                  if (panel.visibility == View.VISIBLE) hidePanel() else showPanel()
+              }
+
+              private fun showPanel() {
+                  panelLp.flags = panelLp.flags and
+                      (WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                          WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE).inv()
+                  panel.visibility = View.VISIBLE
+                  wm.updateViewLayout(panel, panelLp)
+              }
+
+              private fun hidePanel() {
+                  panel.visibility = View.GONE
+                  panelLp.flags = panelLp.flags or
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                      WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                  wm.updateViewLayout(panel, panelLp)
+              }
+
+              /* ----- tab ----- */
+              private fun showTab(i: Int) {
+                  currentTab = i
+                  for (k in tabButtons.indices) {
+                      val sel = k == i
+                      tabButtons[k].setTextColor(if (sel) tabAccent() else Color.parseColor("#6b7390"))
+                      tabButtons[k].setTypeface(null, if (sel) Typeface.BOLD else Typeface.NORMAL)
+                      tabButtons[k].setBackgroundColor(Color.parseColor(if (sel) "#ffffff" else "#e3e8f6"))
+                  }
+                  if (tabViews[i] == null) {
+                      val v: View = when (i) {
+                          0 -> buildBrowser()
+                          1 -> buildWeb("file:///android_asset/tools.html#kalkulator")
+                          2 -> buildWeb("file:///android_asset/tools.html#timer")
+                          3 -> buildWeb(AI_URL)
+                          else -> LensPanel(this, prefs, { hidePanel() }, { showPanel() })
+                      }
+                      tabViews[i] = v
+                      content.addView(
+                          v,
+                          FrameLayout.LayoutParams(
+                              ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+                          )
+                      )
+                  }
+                  for (k in tabViews.indices) {
+                      tabViews[k]?.visibility = if (k == i) View.VISIBLE else View.GONE
+                  }
+              }
+
+              private fun newWebView(): WebView {
+                  val web = WebView(this)
+                  web.settings.javaScriptEnabled = true
+                  web.settings.domStorageEnabled = true
+                  web.settings.mediaPlaybackRequiresUserGesture = false
+                  web.webViewClient = WebViewClient()
+                  web.webChromeClient = WebChromeClient()
+                  return web
+              }
+
+              private fun buildWeb(url: String): View {
+                  val web = newWebView()
+                  web.loadUrl(url)
+                  return web
+              }
+
+              private fun buildBrowser(): View {
+                  val box = LinearLayout(this)
+                  box.orientation = LinearLayout.VERTICAL
+
+                  val bar = LinearLayout(this)
+                  bar.orientation = LinearLayout.HORIZONTAL
+                  bar.gravity = Gravity.CENTER_VERTICAL
+                  bar.setBackgroundColor(Color.parseColor("#f5f6fa"))
+                  bar.setPadding(dp(4), dp(4), dp(4), dp(4))
+
+                  val web = newWebView()
+
+                  val back = TextView(this)
+                  back.text = "\u2039"
+                  back.textSize = 26f
+                  back.gravity = Gravity.CENTER
+                  back.setTextColor(Color.parseColor("#172c78"))
+                  back.setOnClickListener { if (web.canGoBack()) web.goBack() }
+
+                  val field = EditText(this)
+                  field.setSingleLine(true)
+                  field.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+                  field.hint = "Cari atau ketik alamat web"
+                  field.textSize = 14f
+                  field.setTextColor(Color.BLACK)
+                  field.imeOptions = EditorInfo.IME_ACTION_GO
+                  val fieldBg = GradientDrawable()
+                  fieldBg.setColor(Color.WHITE)
+                  fieldBg.setStroke(dp(1), Color.parseColor("#d5d9e6"))
+                  fieldBg.cornerRadius = dp(10).toFloat()
+                  field.background = fieldBg
+                  field.setPadding(dp(10), dp(6), dp(10), dp(6))
+
+                  val go = TextView(this)
+                  go.text = "Buka"
+                  go.textSize = 14f
+                  go.gravity = Gravity.CENTER
+                  go.setTypeface(go.typeface, Typeface.BOLD)
+                  go.setTextColor(Color.parseColor("#3156b8"))
+
+                  val doGo = {
+                      web.loadUrl(toUrl(field.text.toString()))
+                  }
+                  go.setOnClickListener { doGo() }
+                  field.setOnEditorActionListener { _, actionId, _ ->
+                      if (actionId == EditorInfo.IME_ACTION_GO) {
+                          doGo()
+                          true
+                      } else {
+                          false
+                      }
+                  }
+
+                  web.webViewClient = object : WebViewClient() {
+                      override fun onPageFinished(view: WebView?, pageUrl: String?) {
+                          if (!field.hasFocus()) field.setText(pageUrl ?: "")
+                      }
+                  }
+
+                  bar.addView(back, LinearLayout.LayoutParams(dp(36), dp(40)))
+                  bar.addView(field, LinearLayout.LayoutParams(0, dp(40), 1f))
+                  bar.addView(go, LinearLayout.LayoutParams(dp(56), dp(40)))
+                  box.addView(bar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
+                  box.addView(web, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+                  web.loadUrl("https://www.google.com")
+                  return box
+              }
+
+              private fun toUrl(raw: String): String {
+                  val t = raw.trim()
+                  if (t.isEmpty()) return "https://www.google.com"
+                  if (t.startsWith("http://") || t.startsWith("https://")) return t
+                  if (!t.contains(" ") && t.contains(".")) return "https://$t"
+                  return "https://www.google.com/search?q=" + Uri.encode(t)
+              }
+
+              /* ----- geser & ubah ukuran ----- */
+              private fun makeDraggable(
+                  handle: View,
+                  params: WindowManager.LayoutParams,
+                  target: View,
+                  onTap: (() -> Unit)?
+              ) {
+                  var sx = 0f
+                  var sy = 0f
+                  var ox = 0
+                  var oy = 0
+                  var moved = false
+                  handle.setOnTouchListener { _, e ->
+                      val m = resources.displayMetrics
+                      when (e.action) {
+                          MotionEvent.ACTION_DOWN -> {
+                              sx = e.rawX
+                              sy = e.rawY
+                              ox = params.x
+                              oy = params.y
+                              moved = false
+                              true
+                          }
+                          MotionEvent.ACTION_MOVE -> {
+                              val dx = (e.rawX - sx).toInt()
+                              val dy = (e.rawY - sy).toInt()
+                              if (abs(dx) > dp(5) || abs(dy) > dp(5)) moved = true
+                              if (moved) {
+                                  params.x = (ox + dx).coerceIn(0, max(0, m.widthPixels - target.width))
+                                  params.y = (oy + dy).coerceIn(0, max(0, m.heightPixels - target.height))
+                                  wm.updateViewLayout(target, params)
+                              }
+                              true
+                          }
+                          MotionEvent.ACTION_UP -> {
+                              if (!moved) onTap?.invoke()
+                              true
+                          }
+                          else -> true
+                      }
+                  }
+              }
+
+              private fun makeResizable(grip: View) {
+                  var sx = 0f
+                  var sy = 0f
+                  var ow = 0
+                  var oh = 0
+                  grip.setOnTouchListener { _, e ->
+                      val m = resources.displayMetrics
+                      when (e.action) {
+                          MotionEvent.ACTION_DOWN -> {
+                              sx = e.rawX
+                              sy = e.rawY
+                              ow = panelLp.width
+                              oh = panelLp.height
+                              true
+                          }
+                          MotionEvent.ACTION_MOVE -> {
+                              panelLp.width = (ow + (e.rawX - sx)).toInt().coerceIn(dp(240), m.widthPixels)
+                              panelLp.height = (oh + (e.rawY - sy)).toInt().coerceIn(dp(260), m.heightPixels)
+                              wm.updateViewLayout(panel, panelLp)
+                              true
+                          }
+                          else -> true
+                      }
+                  }
+              }
+          }
+          JTXEOF
+          cat > proj/app/src/main/java/com/example/juteksplus/Lens.kt <<'JTXEOF'
+          package com.example.juteksplus
+
+          import android.app.Activity
+          import android.content.Context
+          import android.content.Intent
+          import android.content.SharedPreferences
+          import android.graphics.Bitmap
+          import android.graphics.BitmapFactory
+          import android.graphics.Color
+          import android.graphics.Matrix
+          import android.graphics.Typeface
+          import android.graphics.drawable.GradientDrawable
+          import android.media.ExifInterface
+          import android.net.Uri
+          import android.os.Bundle
+          import android.os.Handler
+          import android.os.Looper
+          import android.provider.MediaStore
+          import android.text.InputType
+          import android.util.Base64
+          import android.view.Gravity
+          import android.view.View
+          import android.view.ViewGroup
+          import android.widget.EditText
+          import android.widget.ImageView
+          import android.widget.LinearLayout
+          import android.widget.ScrollView
+          import android.widget.TextView
+          import androidx.core.content.FileProvider
+          import org.json.JSONArray
+          import org.json.JSONObject
+          import java.io.ByteArrayOutputStream
+          import java.io.File
+          import java.net.HttpURLConnection
+          import java.net.URL
+          import kotlin.math.max
+
+          /* Jembatan antara LensActivity dan panel (satu proses) */
+          object LensBridge {
+              var onImage: ((ByteArray) -> Unit)? = null
+              var onCancel: (() -> Unit)? = null
+          }
+
+          /* ===================== Ambil foto / pilih gambar ===================== */
+          class LensActivity : Activity() {
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  if (savedInstanceState != null) {
+                      finish()
+                      return
+                  }
+                  try {
+                      if (intent.getStringExtra("mode") == "camera") {
+                          val f = photoFile()
+                          f.parentFile?.mkdirs()
+                          if (f.exists()) f.delete()
+                          val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", f)
+                          val i = Intent(MediaStore.ACTION_IMAGE_CAPTURE)
+                          i.putExtra(MediaStore.EXTRA_OUTPUT, uri)
+                          i.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                          startActivityForResult(i, 1)
+                      } else {
+                          val i = Intent(Intent.ACTION_GET_CONTENT)
+                          i.type = "image/*"
+                          startActivityForResult(i, 2)
+                      }
+                  } catch (e: Exception) {
+                      LensBridge.onCancel?.invoke()
+                      finish()
+                  }
+              }
+
+              private fun photoFile(): File = File(File(cacheDir, "lens"), "foto.jpg")
+
+              override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+                  super.onActivityResult(requestCode, resultCode, data)
+                  var bytes: ByteArray? = null
+                  if (resultCode == RESULT_OK) {
+                      try {
+                          val src: Uri = if (requestCode == 1) Uri.fromFile(photoFile()) else data!!.data!!
+                          bytes = prepare(src)
+                      } catch (e: Exception) {
+                      }
+                  }
+                  if (bytes != null) LensBridge.onImage?.invoke(bytes) else LensBridge.onCancel?.invoke()
+                  finish()
+              }
+
+              /* kecilkan & putar sesuai EXIF, lalu jadikan JPEG */
+              private fun prepare(uri: Uri): ByteArray {
+                  val bounds = BitmapFactory.Options()
+                  bounds.inJustDecodeBounds = true
+                  contentResolver.openInputStream(uri)!!.use { BitmapFactory.decodeStream(it, null, bounds) }
+                  var sample = 1
+                  while (max(bounds.outWidth, bounds.outHeight) / sample > 2400) sample *= 2
+                  val opt = BitmapFactory.Options()
+                  opt.inSampleSize = sample
+                  var bmp = contentResolver.openInputStream(uri)!!.use { BitmapFactory.decodeStream(it, null, opt) }!!
+                  val deg = try {
+                      contentResolver.openInputStream(uri)!!.use {
+                          when (ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1)) {
+                              6 -> 90f
+                              3 -> 180f
+                              8 -> 270f
+                              else -> 0f
+                          }
+                      }
+                  } catch (e: Exception) {
+                      0f
+                  }
+                  val big = max(bmp.width, bmp.height)
+                  val scale = if (big > 1600) 1600f / big else 1f
+                  if (deg != 0f || scale < 1f) {
+                      val m = Matrix()
+                      m.postRotate(deg)
+                      m.postScale(scale, scale)
+                      bmp = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
+                  }
+                  val out = ByteArrayOutputStream()
+                  bmp.compress(Bitmap.CompressFormat.JPEG, 85, out)
+                  return out.toByteArray()
+              }
+          }
+
+          /* ===================== Tab "Lens" ===================== */
+          class LensPanel(
+              ctx: Context,
+              private val prefs: SharedPreferences,
+              private val hidePanel: () -> Unit,
+              private val showPanel: () -> Unit
+          ) : ScrollView(ctx) {
+
+              private val ui = Handler(Looper.getMainLooper())
+              private val preview = ImageView(ctx)
+              private val question = EditText(ctx)
+              private val result = TextView(ctx)
+              private val keyBox = LinearLayout(ctx)
+              private val keyField = EditText(ctx)
+              private var lastJpeg: ByteArray? = null
+
+              private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+              private fun key(): String = (prefs.getString("apikey", "") ?: "").trim()
+
+              private fun btn(t: String, bg: String, onClick: () -> Unit): TextView {
+                  val v = TextView(context)
+                  v.text = t
+                  v.textSize = 15f
+                  v.setTextColor(Color.WHITE)
+                  v.gravity = Gravity.CENTER
+                  v.setTypeface(v.typeface, Typeface.BOLD)
+                  val s = GradientDrawable()
+                  s.setColor(Color.parseColor(bg))
+                  s.cornerRadius = dp(12).toFloat()
+                  v.background = s
+                  v.setOnClickListener { onClick() }
+                  return v
+              }
+
+              private fun box(): GradientDrawable {
+                  val s = GradientDrawable()
+                  s.setColor(Color.WHITE)
+                  s.setStroke(dp(1), Color.parseColor("#d5d9e6"))
+                  s.cornerRadius = dp(10).toFloat()
+                  return s
+              }
+
+              init {
+                  setBackgroundColor(Color.WHITE)
+                  val col = LinearLayout(ctx)
+                  col.orientation = LinearLayout.VERTICAL
+                  col.setPadding(dp(12), dp(10), dp(12), dp(14))
+
+                  // tombol foto / galeri
+                  val row = LinearLayout(ctx)
+                  row.orientation = LinearLayout.HORIZONTAL
+                  val lpL = LinearLayout.LayoutParams(0, dp(48), 1f)
+                  lpL.rightMargin = dp(6)
+                  val lpR = LinearLayout.LayoutParams(0, dp(48), 1f)
+                  lpR.leftMargin = dp(6)
+                  row.addView(btn("\uD83D\uDCF7  Foto", "#3156b8") { launch("camera") }, lpL)
+                  row.addView(btn("\uD83D\uDDBC  Galeri", "#5b6aa3") { launch("gallery") }, lpR)
+                  col.addView(row)
+
+                  // pratinjau gambar
+                  preview.visibility = View.GONE
+                  preview.scaleType = ImageView.ScaleType.FIT_CENTER
+                  preview.setBackgroundColor(Color.parseColor("#f5f6fa"))
+                  val lpP = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(170))
+                  lpP.topMargin = dp(10)
+                  col.addView(preview, lpP)
+
+                  // pertanyaan tambahan
+                  question.setSingleLine(true)
+                  question.inputType = InputType.TYPE_CLASS_TEXT
+                  question.hint = "Pertanyaan tambahan (opsional)"
+                  question.textSize = 14f
+                  question.setTextColor(Color.BLACK)
+                  question.background = box()
+                  question.setPadding(dp(10), dp(8), dp(10), dp(8))
+                  val lpQ = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44))
+                  lpQ.topMargin = dp(10)
+                  col.addView(question, lpQ)
+
+                  // kirim ulang
+                  val again = btn("Tanya lagi", "#172c78") { ask() }
+                  val lpA = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(42))
+                  lpA.topMargin = dp(8)
+                  col.addView(again, lpA)
+
+                  // hasil
+                  result.text = "Tekan Foto atau Galeri. Jawaban muncul di sini."
+                  result.textSize = 14f
+                  result.setTextColor(Color.parseColor("#172c78"))
+                  result.setTextIsSelectable(true)
+                  result.setPadding(dp(2), dp(12), dp(2), dp(8))
+                  col.addView(result)
+
+                  // kunci API
+                  val keyToggle = TextView(ctx)
+                  keyToggle.text = "\u2699  Kunci API"
+                  keyToggle.textSize = 13f
+                  keyToggle.setTextColor(Color.parseColor("#6b7390"))
+                  keyToggle.setPadding(dp(2), dp(8), dp(2), dp(8))
+                  keyToggle.setOnClickListener {
+                      keyBox.visibility = if (keyBox.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+                  }
+                  col.addView(keyToggle)
+
+                  keyBox.orientation = LinearLayout.VERTICAL
+                  keyBox.visibility = if (key().isEmpty()) View.VISIBLE else View.GONE
+                  val info = TextView(ctx)
+                  info.text = "Tempel kunci API Gemini (awalan AIza, gratis di aistudio.google.com/apikey) " +
+                      "atau kunci Claude (awalan sk-ant-). Tersimpan hanya di HP ini."
+                  info.textSize = 12f
+                  info.setTextColor(Color.parseColor("#6b7390"))
+                  keyBox.addView(info)
+                  keyField.setSingleLine(true)
+                  keyField.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                  keyField.hint = "Kunci API"
+                  keyField.textSize = 14f
+                  keyField.setTextColor(Color.BLACK)
+                  keyField.background = box()
+                  keyField.setPadding(dp(10), dp(8), dp(10), dp(8))
+                  if (key().isNotEmpty()) keyField.setText(key())
+                  val lpK = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44))
+                  lpK.topMargin = dp(6)
+                  keyBox.addView(keyField, lpK)
+                  val save = btn("Simpan kunci", "#2e7d32") {
+                      prefs.edit().putString("apikey", keyField.text.toString().trim()).apply()
+                      keyBox.visibility = View.GONE
+                      result.text = "Kunci tersimpan. Silakan ambil foto."
+                  }
+                  val lpS = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(42))
+                  lpS.topMargin = dp(6)
+                  keyBox.addView(save, lpS)
+                  col.addView(keyBox)
+
+                  addView(col, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+              }
+
+              private fun launch(mode: String) {
+                  if (key().isEmpty()) {
+                      keyBox.visibility = View.VISIBLE
+                      result.text = "Isi dan simpan kunci API dulu (di bawah)."
+                      return
+                  }
+                  LensBridge.onImage = { bytes -> ui.post { showPanel(); gotImage(bytes) } }
+                  LensBridge.onCancel = { ui.post { showPanel() } }
+                  hidePanel()
+                  val i = Intent(context, LensActivity::class.java)
+                  i.putExtra("mode", mode)
+                  i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                  context.startActivity(i)
+              }
+
+              private fun gotImage(bytes: ByteArray) {
+                  lastJpeg = bytes
+                  preview.setImageBitmap(BitmapFactory.decodeByteArray(bytes, 0, bytes.size))
+                  preview.visibility = View.VISIBLE
+                  ask()
+              }
+
+              private fun ask() {
+                  val jpg = lastJpeg
+                  if (jpg == null) {
+                      result.text = "Ambil foto dulu."
+                      return
+                  }
+                  val k = key()
+                  val q = question.text.toString().trim()
+                  result.text = "Menganalisis gambar\u2026"
+                  Thread {
+                      val text = try {
+                          callAi(k, jpg, q)
+                      } catch (e: Exception) {
+                          "Gagal: " + (e.message ?: e.javaClass.simpleName)
+                      }
+                      ui.post { result.text = text }
+                  }.start()
+              }
+
+              private fun callAi(key: String, jpg: ByteArray, q: String): String {
+                  val b64 = Base64.encodeToString(jpg, Base64.NO_WRAP)
+                  var prompt = "Kamu adalah asisten seperti Google Lens. Lihat gambar ini. " +
+                      "Jika berisi soal atau pertanyaan, langsung berikan JAWABAN AKHIR di baris pertama, " +
+                      "lalu penjelasan/langkah singkat. Jika berisi teks, ringkas atau terjemahkan seperlunya. " +
+                      "Jika berisi benda, tanaman, hewan, atau tempat, sebutkan namanya dan jelaskan singkat. " +
+                      "Jawab dalam Bahasa Indonesia, ringkas, tanpa format markdown."
+                  if (q.isNotEmpty()) prompt += "\nPertanyaan pengguna: " + q
+
+                  val anthropic = key.startsWith("sk-ant-")
+                  val url: String
+                  val body: String
+                  if (anthropic) {
+                      url = "https://api.anthropic.com/v1/messages"
+                      val img = JSONObject().put("type", "image").put(
+                          "source",
+                          JSONObject().put("type", "base64").put("media_type", "image/jpeg").put("data", b64)
+                      )
+                      val txt = JSONObject().put("type", "text").put("text", prompt)
+                      body = JSONObject()
+                          .put("model", "claude-sonnet-5-5")
+                          .put("max_tokens", 1500)
+                          .put(
+                              "messages",
+                              JSONArray().put(
+                                  JSONObject().put("role", "user").put("content", JSONArray().put(img).put(txt))
+                              )
+                          ).toString()
+                  } else {
+                      url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent"
+                      val parts = JSONArray()
+                          .put(JSONObject().put("text", prompt))
+                          .put(
+                              JSONObject().put(
+                                  "inline_data",
+                                  JSONObject().put("mime_type", "image/jpeg").put("data", b64)
+                              )
+                          )
+                      body = JSONObject()
+                          .put("contents", JSONArray().put(JSONObject().put("parts", parts)))
+                          .toString()
+                  }
+
+                  val c = URL(url).openConnection() as HttpURLConnection
+                  c.requestMethod = "POST"
+                  c.connectTimeout = 20000
+                  c.readTimeout = 90000
+                  c.doOutput = true
+                  c.setRequestProperty("Content-Type", "application/json")
+                  if (anthropic) {
+                      c.setRequestProperty("x-api-key", key)
+                      c.setRequestProperty("anthropic-version", "2023-06-01")
+                  } else {
+                      c.setRequestProperty("x-goog-api-key", key)
+                  }
+                  c.outputStream.use { it.write(body.toByteArray()) }
+                  val code = c.responseCode
+                  val stream = if (code in 200..299) c.inputStream else c.errorStream
+                  val resp = stream?.bufferedReader()?.use { it.readText() } ?: ""
+                  if (code !in 200..299) return "Gagal (HTTP $code): " + resp.take(300)
+
+                  val j = JSONObject(resp)
+                  val sb = StringBuilder()
+                  if (anthropic) {
+                      val arr = j.getJSONArray("content")
+                      for (i in 0 until arr.length()) sb.append(arr.getJSONObject(i).optString("text"))
+                  } else {
+                      val arr = j.getJSONArray("candidates").getJSONObject(0)
+                          .getJSONObject("content").getJSONArray("parts")
+                      for (i in 0 until arr.length()) sb.append(arr.getJSONObject(i).optString("text"))
+                  }
+                  val out = sb.toString().trim()
+                  return if (out.isEmpty()) "Tidak ada jawaban." else out
+              }
+          }
+          JTXEOF
+          cat > proj/app/src/main/assets/tools.html <<'JTXEOF'
+          <!DOCTYPE html>
+          <html lang="id">
+          <head>
+          <meta charset="UTF-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+          <title>Alat</title>
+          <style>
+          *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+          html,body{margin:0;height:100%;font-family:Arial,Helvetica,sans-serif;background:#fff;color:#172c78}
+          section{height:100%;display:flex;flex-direction:column;padding:10px;gap:8px}
+          section[hidden]{display:none}
+          .screen{background:#f5f6fa;border-radius:12px;padding:10px 14px;text-align:right}
+          .screen small{display:block;min-height:18px;color:#6b7390;font-size:13px;overflow:hidden;white-space:nowrap}
+          .screen b{display:block;font-size:32px;overflow:hidden;white-space:nowrap}
+          .grid{flex:1;display:grid;grid-template-columns:repeat(4,1fr);gap:8px;min-height:0}
+          button{border:0;border-radius:12px;font-size:20px;font-weight:700;background:#e3e8f6;color:#172c78}
+          button:active{filter:brightness(.92)}
+          button.op{background:#3156b8;color:#fff}
+          button.fn{background:#cbd8ff}
+          button.eq{background:#172c78;color:#fff}
+          /* timer */
+          #timer{align-items:center;text-align:center}
+          #clock{font-size:56px;font-weight:700;margin:6px 0;font-variant-numeric:tabular-nums}
+          #clock.done{color:#b42318}
+          .row{display:flex;gap:8px;width:100%;justify-content:center;align-items:center}
+          .row input{width:80px;padding:10px;font-size:20px;text-align:center;border:1px solid #d5d9e6;border-radius:10px}
+          .row button{flex:1;padding:12px 0;font-size:16px}
+          .preset button{font-size:14px;padding:10px 0}
+          #msg{min-height:22px;color:#b42318;font-weight:700}
+          </style>
+          </head>
+          <body>
+
+          <section id="kalkulator" hidden>
+            <div class="screen"><small id="hist"></small><b id="disp">0</b></div>
+            <div class="grid" id="keys"></div>
+          </section>
+
+          <section id="timer" hidden>
+            <div id="clock">00:00</div>
+            <div id="msg"></div>
+            <div class="row">
+              <input id="mnt" type="number" inputmode="numeric" min="0" max="999" placeholder="menit" value="5">
+              <span>:</span>
+              <input id="det" type="number" inputmode="numeric" min="0" max="59" placeholder="detik" value="0">
+            </div>
+            <div class="row preset">
+              <button data-m="1">1 mnt</button><button data-m="5">5 mnt</button>
+              <button data-m="10">10 mnt</button><button data-m="30">30 mnt</button>
+            </div>
+            <div class="row">
+              <button class="op" id="go">Mulai</button>
+              <button id="reset">Atur ulang</button>
+            </div>
+          </section>
+
+          <script>
+          /* ===== pilih tampilan dari alamat (#kalkulator / #timer) ===== */
+          const which = (location.hash || "#kalkulator").slice(1);
+          document.getElementById(which === "timer" ? "timer" : "kalkulator").hidden = false;
+
+          /* ===== Kalkulator ===== */
+          let expr = "", justEvaluated = false;
+          const disp = document.getElementById("disp"), hist = document.getElementById("hist");
+          const layout = [
+            ["C","fn"],["(","fn"],[")","fn"],["\u00F7","op"],
+            ["7"],["8"],["9"],["\u00D7","op"],
+            ["4"],["5"],["6"],["\u2212","op"],
+            ["1"],["2"],["3"],["+","op"],
+            ["0"],[".",""],["\u232B","fn"],["=","eq"]
+          ];
+          function render(){ disp.textContent = expr || "0"; }
+          function press(k){
+            if(k === "C"){ expr = ""; hist.textContent = ""; justEvaluated = false; }
+            else if(k === "\u232B"){ expr = expr.slice(0, -1); }
+            else if(k === "="){ evaluate(); return; }
+            else {
+              if(justEvaluated && /[0-9.(]/.test(k)) expr = "";
+              justEvaluated = false;
+              expr += k;
+            }
+            render();
+          }
+          function evaluate(){
+            if(!expr) return;
+            const e = expr.replace(/\u00D7/g,"*").replace(/\u00F7/g,"/").replace(/\u2212/g,"-");
+            if(!/^[0-9+\-*\/.() ]+$/.test(e)){ disp.textContent = "Error"; return; }
+            try{
+              const r = Function('"use strict";return (' + e + ')')();
+              if(typeof r !== "number" || !isFinite(r)) throw new Error("x");
+              hist.textContent = expr + " =";
+              expr = String(Math.round(r * 1e10) / 1e10);
+              justEvaluated = true;
+              render();
+            }catch(err){
+              disp.textContent = "Error";
+              expr = ""; justEvaluated = false;
+            }
+          }
+          const keys = document.getElementById("keys");
+          layout.forEach(([k, c]) => {
+            const b = document.createElement("button");
+            b.textContent = k;
+            if(c) b.className = c;
+            b.onclick = () => press(k);
+            keys.appendChild(b);
+          });
+
+          /* ===== Timer ===== */
+          const clock = document.getElementById("clock"), msg = document.getElementById("msg");
+          const mnt = document.getElementById("mnt"), det = document.getElementById("det");
+          const goBtn = document.getElementById("go");
+          let endAt = 0, left = 0, tick = null, running = false, ctx = null;
+
+          function fmt(ms){
+            const s = Math.max(0, Math.ceil(ms / 1000));
+            const m = Math.floor(s / 60), r = s % 60;
+            return String(m).padStart(2, "0") + ":" + String(r).padStart(2, "0");
+          }
+          function inputMs(){
+            const m = Math.max(0, parseInt(mnt.value || "0", 10));
+            const s = Math.max(0, Math.min(59, parseInt(det.value || "0", 10)));
+            return (m * 60 + s) * 1000;
+          }
+          function beep(){
+            try{
+              ctx = ctx || new (window.AudioContext || window.webkitAudioContext)();
+              for(let i = 0; i < 4; i++){
+                const o = ctx.createOscillator(), g = ctx.createGain();
+                o.frequency.value = 880; o.connect(g); g.connect(ctx.destination);
+                const t = ctx.currentTime + i * 0.5;
+                g.gain.setValueAtTime(0.25, t); g.gain.setValueAtTime(0, t + 0.3);
+                o.start(t); o.stop(t + 0.32);
+              }
+            }catch(e){}
+            try{ navigator.vibrate && navigator.vibrate([500, 200, 500, 200, 500]); }catch(e){}
+          }
+          function update(){
+            left = endAt - Date.now();
+            clock.textContent = fmt(left);
+            if(left <= 0){
+              clearInterval(tick); running = false; left = 0;
+              clock.textContent = "00:00"; clock.className = "done";
+              msg.textContent = "Waktu habis!"; goBtn.textContent = "Mulai";
+              beep();
+            }
+          }
+          function start(){
+            msg.textContent = ""; clock.className = "";
+            if(left <= 0) left = inputMs();
+            if(left <= 0){ msg.textContent = "Isi waktu dulu."; return; }
+            try{ ctx = ctx || new (window.AudioContext || window.webkitAudioContext)(); ctx.resume(); }catch(e){}
+            endAt = Date.now() + left; running = true; goBtn.textContent = "Jeda";
+            clearInterval(tick); tick = setInterval(update, 250); update();
+          }
+          function pause(){
+            clearInterval(tick); running = false;
+            left = Math.max(0, endAt - Date.now());
+            goBtn.textContent = "Lanjut";
+          }
+          goBtn.onclick = () => running ? pause() : start();
+          document.getElementById("reset").onclick = () => {
+            clearInterval(tick); running = false; left = 0;
+            clock.className = ""; msg.textContent = ""; goBtn.textContent = "Mulai";
+            clock.textContent = fmt(inputMs());
+          };
+          document.querySelectorAll(".preset button").forEach(b => b.onclick = () => {
+            mnt.value = b.dataset.m; det.value = 0;
+            if(!running){ left = 0; clock.className = ""; msg.textContent = ""; goBtn.textContent = "Mulai"; clock.textContent = fmt(inputMs()); }
+          });
+          [mnt, det].forEach(i => i.addEventListener("input", () => { if(!running && left === 0) clock.textContent = fmt(inputMs()); }));
+          clock.textContent = fmt(inputMs());
+          render();
+          </script>
+          </body>
+          </html>
+          JTXEOF
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+      - name: Build APK
+        working-directory: proj
+        run: gradle assembleDebug --no-daemon
+      - name: Buat rilis
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ github.run_number }}
+          name: Bubble All v${{ github.run_number }}
+          files: proj/app/build/outputs/apk/debug/app-debug.apk
